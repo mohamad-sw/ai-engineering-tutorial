@@ -105,7 +105,7 @@ def main():
 
         for i, (doc, score) in enumerate(retrieved_chunks):
             parts.append(
-                f'Source {i+1} | page {doc.metadata.get('page', '?')} | cosine similarity {score: .3f} \n {doc.page_content}'
+                f'Source {i+1} | page {doc.metadata.get("page", "?")} | cosine similarity {score:.3f} \n {doc.page_content}'
             )
 
         context = '\n\n_____\n\n'.join(parts)
