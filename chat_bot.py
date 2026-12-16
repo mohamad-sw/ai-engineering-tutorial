@@ -1,139 +1,76 @@
-import dotenv
 import os
-import time
+import streamlit as st
+from dotenv import load_dotenv
 from openai import OpenAI
-from transformers import AutoTokenizer
 
-dotenv.load_dotenv()
+load_dotenv()
+
+MODEL = "openai/gpt-oss-20b"
+MAX_PROMPT_WORDS = 50
+MAX_SESSION_TOKENS = 10_000
+MAX_HISTORY = 6
+
+SYSTEM_PROMPT = (
+    "You are a helpful assistant. Your name is neon_bot. "
+    "In the first response, introduce yourself. Give short and concise answers."
+)
 
 
-class ChatBot:
-    def __init__(self):
-        self.llm = OpenAI(
-            api_key=os.getenv('GROQ_APIT_KEY'),
-            base_url='https://api.groq.com/openai/v1'
-        )
+def get_api_key():
+    try:
+        return st.secrets["GROQ_API_KEY"]
+    except Exception:
+        return os.getenv("GROQ_API_KEY")
 
-        self.messages = [
-            {'role': 'system', 'content': '''you are a helpful assistant.
-        Your name is neon_bot. in the first response, introduce yourself. give short and concise answers'''}
-        ]
 
-        self.total_tokens = 0
-        self.input_tokens = 0
-        self.output_tokens = 0
+st.title("Neon Bot")
 
-        self.iteration = 0
+api_key = get_api_key()
+if not api_key:
+    st.error("GROQ_API_KEY not found. Add it in Streamlit Secrets.")
+    st.stop()
 
-    def trim_messeages(self, max_number=4):
-        if len(self.messages) < max_number:
-            return
+client = OpenAI(api_key=api_key, base_url="https://api.groq.com/openai/v1")
 
-        system_messages = [m for m in self.messages if m['role'] == 'system']
-        other_messages = [m for m in self.messages if m['role'] != 'system']
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+    st.session_state.total_tokens = 0
 
-        trimed_messages = other_messages[-max_number:]
+for m in st.session_state.messages:
+    with st.chat_message(m["role"]):
+        st.markdown(m["content"])
 
-        self.messages = [*system_messages, *trimed_messages]
+prompt = st.chat_input("Ask something")
 
-    def summarize_messages(self):
-        if self.iteration % 5 != 0:
-            return
+if prompt:
+    if len(prompt.split()) > MAX_PROMPT_WORDS:
+        st.warning("Your prompt is too long. Try a shorter one.")
+        st.stop()
 
-        system_messages = [m for m in self.messages if m['role'] == 'system']
-        other_messages = [m for m in self.messages if m['role'] != 'system']
+    if st.session_state.total_tokens > MAX_SESSION_TOKENS:
+        st.warning("You exceeded the token limit for this session.")
+        st.stop()
 
-        early_messages, last_messages = (
-            other_messages[0:5], other_messages[5:])
+    st.session_state.messages.append({"role": "user", "content": prompt})
+    with st.chat_message("user"):
+        st.markdown(prompt)
 
-        response = self.llm.chat.completions.create(
-            model='openai/gpt-oss-20b',
-            temperature=0.5,
-            messages=[
-                {'role': 'system', 'content': 'Summarize these messages concisely, kepping key facts and information'},
-                *early_messages
-            ]
-        )
+    history = st.session_state.messages[-MAX_HISTORY:]
 
-        summarized_message = {
-            'role': 'system',
-            'content': f'this is a summary of 5 early messages: {response.choices[0].message.content}'
-        }
-
-        self.messages = [*system_messages, summarized_message, *last_messages]
-        print('Summarization was successful')
-
-    def bot(self, message):
-        self.messages.append({'role': 'user', 'content': message})
-
-        response = self.llm.chat.completions.create(
-            model='openai/gpt-oss-20b',
-            messages=self.messages,
+    with st.chat_message("assistant"):
+        stream = client.chat.completions.create(
+            model=MODEL,
             temperature=0.7,
-            stream=True
+            stream=True,
+            messages=[{"role": "system", "content": SYSTEM_PROMPT}, *history],
         )
 
-        response_text = ''
+        def generate():
+            for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    yield chunk.choices[0].delta.content
 
-        for chunk in response:
-            if chunk.choices:
-                delta = chunk.choices[0].delta.content
+        reply = st.write_stream(generate())
 
-                if delta:
-                    print(delta, end='', flush=True)
-                    response_text += delta
-                    time.sleep(0.05)
-
-            if chunk.usage:
-                self.total_tokens = self.total_tokens + chunk.usage.total_tokens
-                self.input_tokens = self.input_tokens + chunk.usage.prompt_tokens
-                self.output_tokens = self.output_tokens + chunk.usage.completion_tokens
-
-        print()
-        self.messages.append({'role': 'assistant', 'content': response_text})
-
-        self.summarize_messages()
-        return response_text
-
-    def chat(self):
-        encoding = AutoTokenizer.from_pretrained('meta-llama/Llama-3.1-8B')
-
-        while True:
-            self.iteration += 1
-
-            user_input = input(
-                'Ask something (type "q" to terminate): ').strip().lower()
-
-            if user_input == 'q':
-                print('Good Luck')
-                break
-
-            token_count = len(encoding.encode(user_input))
-
-            if token_count > 10:
-                print('Your prompt exceeded the limit. try a shorter one please.')
-                continue
-
-            if self.total_tokens > 10_000:
-                print('Unfortunately you exceeded the total token limit for today.')
-                break
-
-            self.bot(user_input)
-
-    def report(self):
-        for message in self.messages:
-            print(message)
-
-        print(f'Consumed tokens: {self.total_tokens} ')
-        print(
-            f'$: {(self.input_tokens * 0.05 + self.output_tokens * 0.08) / 1_000_000}')
-
-
-def main():
-    bot = ChatBot()
-    bot.chat()
-    bot.report()
-
-
-if __name__ == '__main__':
-    main()
+    st.session_state.messages.append({"role": "assistant", "content": reply})
+    st.session_state.total_tokens += (len(prompt) + len(reply)) // 4
